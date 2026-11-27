@@ -1,0 +1,65 @@
+#!/bin/bash
+# VPS 1: IP privat statis di interface VPC, dan NAT (masquerade) untuk trafik
+# dari VPC ke internet. VPS 2 menggunakan IP privat DHCP VPS 1 sebagai gateway.
+set -euo pipefail
+
+fail() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+route_dev() {
+  awk '{ for (i = 1; i < NF; i++) if ($i == "dev" && !found) { print $(i + 1); found = 1 } }'
+}
+
+vpc_if=$(ip -4 route show ${vpc_cidr} | route_dev)
+[ -n "$vpc_if" ] || fail "interface untuk ${vpc_cidr} tidak ditemukan"
+
+pub_if=$(ip -4 route show default | route_dev)
+[ -n "$pub_if" ] || fail "interface default route tidak ditemukan"
+
+# IP privat statis. Netplan menggabungkan definisi ini dengan 50-cloud-init.yaml.
+cat > /etc/netplan/60-vpc.yaml <<NETPLAN
+network:
+  version: 2
+  ethernets:
+    $vpc_if:
+      addresses:
+        - ${private_ip}/${prefix_len}
+NETPLAN
+chmod 600 /etc/netplan/60-vpc.yaml
+netplan apply
+
+# NAT
+cat > /etc/sysctl.d/60-vpc-nat.conf <<'SYSCTL'
+net.ipv4.ip_forward = 1
+SYSCTL
+sysctl -p /etc/sysctl.d/60-vpc-nat.conf
+
+cat > /etc/systemd/system/vpc-nat.service <<UNIT
+[Unit]
+Description=NAT trafik VPC ${vpc_cidr} lewat $pub_if
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/iptables -t nat -A POSTROUTING -s ${vpc_cidr} -o $pub_if -j MASQUERADE
+ExecStop=/usr/sbin/iptables -t nat -D POSTROUTING -s ${vpc_cidr} -o $pub_if -j MASQUERADE
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now vpc-nat.service
+
+# Verifikasi
+ip -4 addr show dev "$vpc_if" | grep -q "inet ${private_ip}/${prefix_len} " \
+  || fail "${private_ip}/${prefix_len} tidak terpasang di $vpc_if"
+[ "$(sysctl -n net.ipv4.ip_forward)" = "1" ] \
+  || fail "net.ipv4.ip_forward bernilai 0"
+iptables -S FORWARD | grep -qx -- "-P FORWARD ACCEPT" \
+  || fail "policy chain FORWARD bukan ACCEPT"
+iptables -t nat -C POSTROUTING -s ${vpc_cidr} -o "$pub_if" -j MASQUERADE \
+  || fail "rule MASQUERADE untuk ${vpc_cidr} tidak ada"

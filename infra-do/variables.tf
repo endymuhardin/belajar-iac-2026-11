@@ -27,3 +27,8 @@ variable "vps2_private_ip" {
   description = "IP privat statis VPS 2 di eth1"
   type        = string
 }
+
+variable "vps2_nameservers" {
+  description = "DNS resolver untuk VPS 2 (VPS 2 tidak memiliki interface publik)"
+  type        = list(string)
+}

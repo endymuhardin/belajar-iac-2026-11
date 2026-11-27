@@ -42,31 +42,39 @@ resource "digitalocean_droplet" "vps1" {
   vpc_uuid = digitalocean_vpc.private_net.id
   ssh_keys = [data.digitalocean_ssh_key.default.id]
 
-  user_data = templatefile("${path.module}/cloud-init/static-private-ip.sh.tftpl", {
+  # IP privat statis + NAT gateway untuk VPS 2
+  user_data = templatefile("${path.module}/cloud-init/vps1.sh.tftpl", {
+    vpc_cidr   = var.vpc_ip_range
     private_ip = var.vps1_private_ip
     prefix_len = local.vpc_prefix_len
   })
 }
 
-# VPS 2: Terhubung ke Private Network (192.168.10.6), akses publik diblokir lewat Firewall
+# VPS 2: Hanya terhubung ke Private Network (192.168.10.6), tanpa IP publik.
+# Akses internet lewat NAT di VPS 1.
 resource "digitalocean_droplet" "vps2" {
-  image    = "ubuntu-24-04-x64"
-  name     = "vps-2"
-  region   = var.region
-  size     = var.droplet_size
-  vpc_uuid = digitalocean_vpc.private_net.id
-  ssh_keys = [data.digitalocean_ssh_key.default.id]
+  image             = "ubuntu-24-04-x64"
+  name              = "vps-2"
+  region            = var.region
+  size              = var.droplet_size
+  vpc_uuid          = digitalocean_vpc.private_net.id
+  ssh_keys          = [data.digitalocean_ssh_key.default.id]
+  public_networking = false
 
-  user_data = templatefile("${path.module}/cloud-init/static-private-ip.sh.tftpl", {
-    private_ip = var.vps2_private_ip
-    prefix_len = local.vpc_prefix_len
+  # IP privat statis + default route ke IP privat DHCP VPS 1
+  user_data = templatefile("${path.module}/cloud-init/vps2.sh.tftpl", {
+    vpc_cidr    = var.vpc_ip_range
+    private_ip  = var.vps2_private_ip
+    prefix_len  = local.vpc_prefix_len
+    gateway_ip  = digitalocean_droplet.vps1.ipv4_address_private
+    nameservers = var.vps2_nameservers
   })
 }
 
 # ==============================================================================
 # 3. FIREWALL (PUBLIC vs PRIVATE ACCESS)
 # ==============================================================================
-# VPS 1: Buka SSH (22), HTTP (80), HTTPS (443), dan ICMP dari publik
+# VPS 1: Buka SSH (22), HTTP (80), HTTPS (443), dan ICMP dari publik; semua trafik dari VPS 2
 resource "digitalocean_firewall" "vps1_fw" {
   name        = "vps1-public-fw"
   droplet_ids = [digitalocean_droplet.vps1.id]
@@ -92,6 +100,19 @@ resource "digitalocean_firewall" "vps1_fw" {
   inbound_rule {
     protocol         = "icmp"
     source_addresses = ["0.0.0.0/0", "::/0"]
+  }
+
+  # Trafik VPS 2 ke internet yang diteruskan (NAT) oleh VPS 1
+  inbound_rule {
+    protocol           = "tcp"
+    port_range         = "all"
+    source_droplet_ids = [digitalocean_droplet.vps2.id]
+  }
+
+  inbound_rule {
+    protocol           = "udp"
+    port_range         = "all"
+    source_droplet_ids = [digitalocean_droplet.vps2.id]
   }
 
   outbound_rule {

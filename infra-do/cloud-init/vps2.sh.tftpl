@@ -1,0 +1,36 @@
+#!/bin/bash
+# VPS 2: IP privat statis di interface VPC, default route ke VPS 1 (NAT),
+# dan DNS resolver. VPS 2 dibuat tanpa interface publik.
+set -euo pipefail
+
+fail() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+vpc_if=$(ip -4 route show ${vpc_cidr} \
+  | awk '{ for (i = 1; i < NF; i++) if ($i == "dev" && !found) { print $(i + 1); found = 1 } }')
+[ -n "$vpc_if" ] || fail "interface untuk ${vpc_cidr} tidak ditemukan"
+
+# Netplan menggabungkan definisi ini dengan 50-cloud-init.yaml.
+cat > /etc/netplan/60-vpc.yaml <<NETPLAN
+network:
+  version: 2
+  ethernets:
+    $vpc_if:
+      addresses:
+        - ${private_ip}/${prefix_len}
+      routes:
+        - to: default
+          via: ${gateway_ip}
+      nameservers:
+        addresses: ${jsonencode(nameservers)}
+NETPLAN
+chmod 600 /etc/netplan/60-vpc.yaml
+netplan apply
+
+# Verifikasi
+ip -4 addr show dev "$vpc_if" | grep -q "inet ${private_ip}/${prefix_len} " \
+  || fail "${private_ip}/${prefix_len} tidak terpasang di $vpc_if"
+ip -4 route show default | grep -q "via ${gateway_ip} " \
+  || fail "default route via ${gateway_ip} tidak terpasang"
