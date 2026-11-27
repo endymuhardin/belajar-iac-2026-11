@@ -1,0 +1,7 @@
+.do-token
+.terraform/
+.tofu/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
