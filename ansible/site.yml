@@ -1,0 +1,32 @@
+- name: Tunggu droplet siap
+  hosts: all
+  gather_facts: false
+  tags: always
+  roles:
+    - wait
+
+- name: DNS A record di DigitalOcean
+  hosts: app
+  tags: dns
+  roles:
+    - dns
+
+- name: Pemeriksaan awal
+  hosts: app
+  tags: precheck
+  roles:
+    - precheck
+
+- name: PostgreSQL di vps-2
+  hosts: db
+  tags: db
+  roles:
+    - postgresql
+
+- name: Aplikasi Express dan Nginx di vps-1
+  hosts: app
+  roles:
+    - role: app
+      tags: app
+    - role: nginx
+      tags: nginx

@@ -1,0 +1,29 @@
+- name: Periksa sertifikat {{ app_domain }}
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ app_domain }}/fullchain.pem"
+  register: tls_cert
+
+- name: Tulis konfigurasi site
+  ansible.builtin.template:
+    src: site.conf.j2
+    dest: "/etc/nginx/sites-available/{{ app_name }}.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    tls_enabled: "{{ tls_cert.stat.exists }}"
+  notify: Reload Nginx
+
+- name: Aktifkan site
+  ansible.builtin.file:
+    src: "/etc/nginx/sites-available/{{ app_name }}.conf"
+    dest: "/etc/nginx/sites-enabled/{{ app_name }}.conf"
+    state: link
+  notify: Reload Nginx
+
+- name: Validasi konfigurasi Nginx
+  ansible.builtin.command: nginx -t
+  changed_when: false
+
+- name: Terapkan konfigurasi Nginx
+  ansible.builtin.meta: flush_handlers

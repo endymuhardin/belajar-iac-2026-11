@@ -1,0 +1,77 @@
+- name: Install Node.js dan npm
+  ansible.builtin.apt:
+    name:
+      - nodejs
+      - npm
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Buat user sistem {{ app_name }}
+  ansible.builtin.user:
+    name: "{{ app_name }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Salin source aplikasi
+  ansible.builtin.copy:
+    src: app/
+    dest: "{{ app_dir }}/"
+    owner: root
+    group: root
+    mode: u=rwX,go=rX
+  register: app_source
+  notify: Restart aplikasi
+
+- name: Periksa node_modules
+  ansible.builtin.stat:
+    path: "{{ app_dir }}/node_modules"
+  register: node_modules
+
+- name: Install dependency aplikasi
+  ansible.builtin.command:
+    cmd: npm ci --omit=dev
+    chdir: "{{ app_dir }}"
+  when: app_source.changed or not node_modules.stat.exists
+  changed_when: true
+  notify: Restart aplikasi
+
+- name: Tulis file environment aplikasi
+  ansible.builtin.template:
+    src: app.env.j2
+    dest: "/etc/{{ app_name }}.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart aplikasi
+
+- name: Pasang unit systemd aplikasi
+  ansible.builtin.template:
+    src: app.service.j2
+    dest: "/etc/systemd/system/{{ app_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart aplikasi
+
+- name: Aktifkan aplikasi
+  ansible.builtin.systemd_service:
+    name: "{{ app_name }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Terapkan restart aplikasi
+  ansible.builtin.meta: flush_handlers
+
+# /health menjalankan query ke PostgreSQL, sehingga pemeriksaan ini juga
+# memastikan vps-1 bisa menjangkau vps-2 di db_host.
+- name: Periksa aplikasi dan koneksi database
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ app_port }}/health"
+    status_code: 200
+  register: app_health
+  retries: 10
+  delay: 3
+  until: app_health.status == 200

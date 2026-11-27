@@ -1,6 +1,9 @@
 #!/bin/bash
-# VPS 2: IP privat statis di interface VPC, default route ke VPS 1 (NAT),
-# dan DNS resolver. VPS 2 dibuat tanpa interface publik.
+# VPS 2: default route ke VPS 1 (NAT). VPS 2 dibuat tanpa interface publik.
+# Konfigurasi jaringan dari cloud-init DigitalOcean memasang default route ke
+# x.x.x.1 di VPC, yang tidak meneruskan trafik ke internet. Skrip ini mengambil
+# alih konfigurasi netplan: alamat dan DNS resolver VPC dipertahankan,
+# default route diganti ke VPS 1.
 set -euo pipefail
 
 fail() {
@@ -8,29 +11,37 @@ fail() {
   exit 1
 }
 
-vpc_if=$(ip -4 route show ${vpc_cidr} \
-  | awk '{ for (i = 1; i < NF; i++) if ($i == "dev" && !found) { print $(i + 1); found = 1 } }')
-[ -n "$vpc_if" ] || fail "interface untuk ${vpc_cidr} tidak ditemukan"
+src=/etc/netplan/50-cloud-init.yaml
+dst=/etc/netplan/60-vpc.yaml
+[ -f "$src" ] || fail "$src tidak ada"
 
-# Netplan menggabungkan definisi ini dengan 50-cloud-init.yaml.
-cat > /etc/netplan/60-vpc.yaml <<NETPLAN
-network:
-  version: 2
-  ethernets:
-    $vpc_if:
-      addresses:
-        - ${private_ip}/${prefix_len}
-      routes:
-        - to: default
-          via: ${gateway_ip}
-      nameservers:
-        addresses: ${jsonencode(nameservers)}
-NETPLAN
-chmod 600 /etc/netplan/60-vpc.yaml
+python3 -I - "$src" "$dst" <<'PY'
+import sys
+import yaml
+
+src, dst = sys.argv[1], sys.argv[2]
+with open(src) as f:
+    cfg = yaml.safe_load(f)
+ethernets = cfg["network"]["ethernets"]
+if len(ethernets) != 1:
+    sys.exit(f"ERROR: {src} berisi {len(ethernets)} interface, seharusnya 1")
+eth = next(iter(ethernets.values()))
+eth["routes"] = [{"to": "default", "via": "${gateway_ip}"}]
+with open(dst, "w") as f:
+    yaml.safe_dump(cfg, f, default_flow_style=False)
+PY
+
+# Cegah cloud-init menulis ulang konfigurasi jaringan saat boot berikutnya
+cat > /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg <<'CFG'
+network: {config: disabled}
+CFG
+
+chmod 600 "$dst"
+rm "$src"
 netplan apply
 
-# Verifikasi
-ip -4 addr show dev "$vpc_if" | grep -q "inet ${private_ip}/${prefix_len} " \
-  || fail "${private_ip}/${prefix_len} tidak terpasang di $vpc_if"
+# Verifikasi: hanya ada satu default route, yaitu ke VPS 1
+[ "$(ip -4 route show default | wc -l)" -eq 1 ] \
+  || fail "jumlah default route bukan 1: $(ip -4 route show default)"
 ip -4 route show default | grep -q "via ${gateway_ip} " \
   || fail "default route via ${gateway_ip} tidak terpasang"

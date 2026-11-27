@@ -5,3 +5,7 @@
 *.tfstate.*
 crash.log
 crash.*.log
+ansible/.db-password
+node_modules/
+__pycache__/
+ansible/known_hosts

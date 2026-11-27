@@ -1,0 +1,62 @@
+- name: Install Nginx dan Certbot
+  ansible.builtin.apt:
+    name:
+      - nginx
+      - certbot
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Buat direktori webroot ACME
+  ansible.builtin.file:
+    path: /var/www/letsencrypt
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Nonaktifkan site default
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload Nginx
+
+# Tahap 1: HTTP saja, supaya Certbot bisa menjalankan challenge HTTP-01
+- name: Konfigurasi site sebelum sertifikat tersedia
+  ansible.builtin.include_tasks: site.yml
+
+- name: Terbitkan sertifikat Let's Encrypt
+  ansible.builtin.command:
+    cmd: >-
+      certbot certonly --webroot -w /var/www/letsencrypt
+      -d {{ app_domain }}
+      --email {{ letsencrypt_email }}
+      --agree-tos --non-interactive
+      --deploy-hook "systemctl reload nginx"
+    creates: "/etc/letsencrypt/live/{{ app_domain }}/fullchain.pem"
+
+# Tahap 2: HTTPS, HTTP diarahkan ke HTTPS
+- name: Konfigurasi site setelah sertifikat tersedia
+  ansible.builtin.include_tasks: site.yml
+
+# Resolusi DNS publik sudah diperiksa role precheck dari vps-1. Pemeriksaan ini
+# mengarahkan domain langsung ke IP publik vps-1 agar tidak bergantung pada
+# cache DNS mesin lokal, dan tetap memvalidasi sertifikat untuk app_domain.
+- name: Periksa HTTPS dari mesin lokal
+  ansible.builtin.command:
+    argv:
+      - curl
+      - --fail
+      - --silent
+      - --show-error
+      - --max-time
+      - "20"
+      - --resolve
+      - "{{ app_domain }}:443:{{ ansible_host }}"
+      - "https://{{ app_domain }}/health"
+  register: https_check
+  until: https_check.rc == 0
+  retries: 3
+  delay: 5
+  changed_when: false
+  delegate_to: localhost
+  become: false

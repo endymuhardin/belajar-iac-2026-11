@@ -1,0 +1,59 @@
+- name: Install PostgreSQL
+  ansible.builtin.apt:
+    name:
+      - postgresql
+      - python3-psycopg2
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Periksa direktori konfigurasi PostgreSQL {{ postgresql_version }}
+  ansible.builtin.stat:
+    path: "/etc/postgresql/{{ postgresql_version }}/main/postgresql.conf"
+  register: pg_conf
+
+- name: Pastikan versi PostgreSQL sesuai postgresql_version
+  ansible.builtin.assert:
+    that: pg_conf.stat.exists
+    fail_msg: >-
+      /etc/postgresql/{{ postgresql_version }}/main/postgresql.conf tidak ada.
+      Sesuaikan postgresql_version dengan versi yang terinstal.
+    quiet: true
+
+# Akses dibatasi lewat pg_hba.conf (hanya dari VPC), firewall DigitalOcean,
+# dan vps-2 tidak memiliki interface publik.
+- name: Listen di semua interface
+  ansible.builtin.lineinfile:
+    path: "/etc/postgresql/{{ postgresql_version }}/main/postgresql.conf"
+    regexp: "^#?listen_addresses\\s*="
+    line: "listen_addresses = '*'"
+  notify: Restart PostgreSQL
+
+# IP privat vps-1 bisa berubah ketika droplet dibuat ulang, sehingga aturan
+# menggunakan CIDR VPC.
+- name: Izinkan koneksi aplikasi dari VPC
+  community.postgresql.postgresql_pg_hba:
+    dest: "/etc/postgresql/{{ postgresql_version }}/main/pg_hba.conf"
+    contype: host
+    databases: "{{ db_name }}"
+    users: "{{ db_user }}"
+    source: "{{ vpc_cidr }}"
+    method: scram-sha-256
+  notify: Reload PostgreSQL
+
+- name: Terapkan perubahan konfigurasi
+  ansible.builtin.meta: flush_handlers
+
+- name: Buat user database
+  community.postgresql.postgresql_user:
+    name: "{{ db_user }}"
+    password: "{{ db_password }}"
+  become: true
+  become_user: postgres
+  no_log: true
+
+- name: Buat database
+  community.postgresql.postgresql_db:
+    name: "{{ db_name }}"
+    owner: "{{ db_user }}"
+  become: true
+  become_user: postgres

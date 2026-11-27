@@ -1,0 +1,20 @@
+# Droplet yang baru dibuat membutuhkan waktu hingga SSH aktif dan skrip
+# cloud-init (NAT di vps-1, default route di vps-2) selesai dijalankan.
+- name: Tunggu SSH aktif
+  ansible.builtin.wait_for_connection:
+    timeout: 300
+
+- name: Tunggu cloud-init selesai
+  ansible.builtin.command: cloud-init status --wait
+  register: cloud_init
+  changed_when: false
+  failed_when: false
+
+- name: Pastikan cloud-init selesai tanpa error
+  ansible.builtin.assert:
+    that:
+      - cloud_init.rc == 0
+    fail_msg: >-
+      cloud-init berakhir dengan status {{ cloud_init.stdout | trim }} (rc={{ cloud_init.rc }}).
+      Periksa /var/log/cloud-init-output.log di {{ inventory_hostname }}.
+    quiet: true

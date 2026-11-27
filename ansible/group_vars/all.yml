@@ -1,0 +1,23 @@
+# Domain aplikasi. Role dns membuat A record domain ini ke IP publik vps-1.
+app_domain: iacdemo.artivisi.id
+
+# Zona DNS di DigitalOcean dan context doctl yang sudah login ke akun pemilik zona
+dns_zone: artivisi.id
+dns_doctl_context: artivisi
+dns_record_ttl: 300
+
+# Email akun Let's Encrypt untuk notifikasi sertifikat. Wajib diisi.
+letsencrypt_email: endy.muhardin@gmail.com
+
+app_name: iacdemo
+app_port: 3000
+app_dir: /opt/iacdemo
+
+postgresql_version: 16
+db_name: iacdemo
+db_user: iacdemo
+db_port: 5432
+# Password dibaca dari ansible/.db-password (tidak masuk git)
+db_password: "{{ lookup('ansible.builtin.file', playbook_dir + '/.db-password') }}"
+# Aplikasi terhubung ke PostgreSQL lewat IP privat vps-2
+db_host: "{{ hostvars['vps-2'].private_ip }}"

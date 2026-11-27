@@ -1,0 +1,37 @@
+- name: Pastikan letsencrypt_email sudah diisi
+  ansible.builtin.assert:
+    that:
+      - letsencrypt_email is string
+      - letsencrypt_email | length > 0
+    fail_msg: "letsencrypt_email kosong. Isi di group_vars/all.yml."
+    quiet: true
+
+- name: Pastikan file .db-password ada
+  ansible.builtin.assert:
+    that:
+      - db_password | length > 0
+    fail_msg: "ansible/.db-password kosong."
+    quiet: true
+
+- name: Resolve {{ app_domain }} dari vps-1
+  ansible.builtin.shell: >-
+    set -o pipefail;
+    getent ahostsv4 {{ app_domain | quote }} | awk '{ print $1 }' | sort -u
+  args:
+    executable: /bin/bash
+  register: domain_lookup
+  changed_when: false
+  failed_when: false
+  # Menunggu propagasi record yang baru dibuat atau diubah oleh role dns
+  until: domain_lookup.stdout_lines == [ansible_host]
+  retries: 30
+  delay: 10
+
+- name: Pastikan A record {{ app_domain }} mengarah ke IP publik vps-1
+  ansible.builtin.assert:
+    that:
+      - domain_lookup.stdout_lines == [ansible_host]
+    fail_msg: >-
+      {{ app_domain }} resolve ke {{ domain_lookup.stdout_lines }},
+      seharusnya hanya [{{ ansible_host }}].
+    quiet: true

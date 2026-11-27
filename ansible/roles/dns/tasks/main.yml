@@ -1,0 +1,95 @@
+# Record DNS dikelola dengan doctl di mesin lokal, menggunakan context doctl
+# yang sudah login ke akun DigitalOcean pemilik zona DNS.
+- name: Pastikan app_domain berada di dalam dns_zone
+  ansible.builtin.assert:
+    that:
+      - app_domain.endswith('.' ~ dns_zone)
+    fail_msg: "{{ app_domain }} tidak berada di dalam zona {{ dns_zone }}."
+    quiet: true
+
+- name: Tentukan nama record
+  ansible.builtin.set_fact:
+    dns_record_name: "{{ app_domain[:-(dns_zone | length + 1)] }}"
+
+- name: Baca record DNS {{ dns_zone }}
+  ansible.builtin.command:
+    argv:
+      - doctl
+      - --context
+      - "{{ dns_doctl_context }}"
+      - compute
+      - domain
+      - records
+      - list
+      - "{{ dns_zone }}"
+      - --output
+      - json
+  register: dns_records_raw
+  changed_when: false
+  delegate_to: localhost
+  become: false
+
+- name: Cari A record {{ app_domain }}
+  ansible.builtin.set_fact:
+    dns_existing: >-
+      {{ dns_records_raw.stdout | from_json
+         | selectattr('type', 'equalto', 'A')
+         | selectattr('name', 'equalto', dns_record_name)
+         | list }}
+
+- name: Pastikan A record {{ app_domain }} tidak lebih dari satu
+  ansible.builtin.assert:
+    that:
+      - dns_existing | length <= 1
+    fail_msg: >-
+      Ada {{ dns_existing | length }} A record untuk {{ app_domain }}:
+      {{ dns_existing | map(attribute='data') | list }}. Hapus yang tidak dipakai.
+    quiet: true
+
+- name: Buat A record {{ app_domain }} -> {{ ansible_host }}
+  ansible.builtin.command:
+    argv:
+      - doctl
+      - --context
+      - "{{ dns_doctl_context }}"
+      - compute
+      - domain
+      - records
+      - create
+      - "{{ dns_zone }}"
+      - --record-type
+      - A
+      - --record-name
+      - "{{ dns_record_name }}"
+      - --record-data
+      - "{{ ansible_host }}"
+      - --record-ttl
+      - "{{ dns_record_ttl }}"
+  when: dns_existing | length == 0
+  changed_when: true
+  delegate_to: localhost
+  become: false
+
+- name: Perbarui A record {{ app_domain }} -> {{ ansible_host }}
+  ansible.builtin.command:
+    argv:
+      - doctl
+      - --context
+      - "{{ dns_doctl_context }}"
+      - compute
+      - domain
+      - records
+      - update
+      - "{{ dns_zone }}"
+      - --record-id
+      - "{{ dns_existing[0].id }}"
+      - --record-data
+      - "{{ ansible_host }}"
+      - --record-ttl
+      - "{{ dns_record_ttl }}"
+  when:
+    - dns_existing | length == 1
+    - dns_existing[0].data != ansible_host or dns_existing[0].ttl != dns_record_ttl
+  changed_when: true
+  delegate_to: localhost
+  become: false

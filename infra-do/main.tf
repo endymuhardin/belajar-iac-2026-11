@@ -17,10 +17,6 @@ data "digitalocean_ssh_key" "default" {
   name = var.ssh_key_name
 }
 
-locals {
-  vpc_prefix_len = split("/", var.vpc_ip_range)[1]
-}
-
 # ==============================================================================
 # 1. PRIVATE NETWORK (VPC 192.168.10.0/24)
 # ==============================================================================
@@ -33,7 +29,7 @@ resource "digitalocean_vpc" "private_net" {
 # ==============================================================================
 # 2. VPS / DROPLETS
 # ==============================================================================
-# VPS 1: Memiliki Public IP + terhubung ke Private Network (192.168.10.5)
+# VPS 1: Memiliki Public IP + terhubung ke Private Network
 resource "digitalocean_droplet" "vps1" {
   image    = "ubuntu-24-04-x64"
   name     = "vps-1"
@@ -42,15 +38,13 @@ resource "digitalocean_droplet" "vps1" {
   vpc_uuid = digitalocean_vpc.private_net.id
   ssh_keys = [data.digitalocean_ssh_key.default.id]
 
-  # IP privat statis + NAT gateway untuk VPS 2
+  # NAT gateway untuk VPS 2
   user_data = templatefile("${path.module}/cloud-init/vps1.sh.tftpl", {
-    vpc_cidr   = var.vpc_ip_range
-    private_ip = var.vps1_private_ip
-    prefix_len = local.vpc_prefix_len
+    vpc_cidr = var.vpc_ip_range
   })
 }
 
-# VPS 2: Hanya terhubung ke Private Network (192.168.10.6), tanpa IP publik.
+# VPS 2: Hanya terhubung ke Private Network, tanpa IP publik.
 # Akses internet lewat NAT di VPS 1.
 resource "digitalocean_droplet" "vps2" {
   image             = "ubuntu-24-04-x64"
@@ -60,14 +54,13 @@ resource "digitalocean_droplet" "vps2" {
   vpc_uuid          = digitalocean_vpc.private_net.id
   ssh_keys          = [data.digitalocean_ssh_key.default.id]
   public_networking = false
+  # Agent diinstal dari internet saat cloud-init; VPS 2 belum punya akses internet pada tahap itu
+  droplet_agent = false
 
-  # IP privat statis + default route ke IP privat DHCP VPS 1
+  # Default route ke IP privat VPS 1.
+  # DNS menggunakan resolver VPC DigitalOcean dari konfigurasi cloud-init.
   user_data = templatefile("${path.module}/cloud-init/vps2.sh.tftpl", {
-    vpc_cidr    = var.vpc_ip_range
-    private_ip  = var.vps2_private_ip
-    prefix_len  = local.vpc_prefix_len
-    gateway_ip  = digitalocean_droplet.vps1.ipv4_address_private
-    nameservers = var.vps2_nameservers
+    gateway_ip = digitalocean_droplet.vps1.ipv4_address_private
   })
 }
 
